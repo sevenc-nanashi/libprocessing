@@ -20,10 +20,10 @@ fn sketch() -> error::Result<()> {
     let mut glfw_ctx = GlfwContext::new(100, 100)?;
     init(Config::default())?;
 
-    let width = 100;
-    let height = 100;
+    let width = 2048;
+    let height = 2048;
     let surface = glfw_ctx.create_surface(width, height)?;
-    let graphics = graphics_create(surface, width, height, TextureFormat::Rgba16Float)?;
+    let graphics = graphics_create(surface, width, height, TextureFormat::Rgba8Unorm)?;
 
     let rect_w = 10;
     let rect_h = 10;
@@ -33,8 +33,10 @@ fn sketch() -> error::Result<()> {
     let blue = LinearRgba::new(0.0, 0.0, 1.0, 1.0);
     let blue_pixels: Vec<LinearRgba> = vec![blue; rect_w * rect_h];
 
-    let mut first_frame = true;
+    let mut pixels_buffer = vec![0u8; (width * height * 4) as usize]; // RGBA8 format
 
+    let num_frames = 1000;
+    let mut durations = Vec::with_capacity(num_frames);
     while glfw_ctx.poll_events() {
         graphics_begin_draw(graphics)?;
 
@@ -45,38 +47,48 @@ fn sketch() -> error::Result<()> {
 
         graphics_end_draw(graphics)?;
 
-        if first_frame {
-            first_frame = false;
+        let current = std::time::Instant::now();
+        // graphics_readback_fill(graphics, &mut pixels_buffer)?;
+        graphics_readback(graphics)?;
+        let elapsed = current.elapsed();
+        durations.push(elapsed);
 
-            let pixels = graphics_readback(graphics)?;
-            eprintln!("Total pixels: {}", pixels.len());
-
-            for y in 0..height {
-                for x in 0..width {
-                    let idx = (y * width + x) as usize;
-                    if idx < pixels.len() {
-                        let pixel = pixels[idx];
-                        if pixel.red > 0.5 {
-                            eprint!("R");
-                        } else if pixel.blue > 0.5 {
-                            eprint!("B");
-                        } else if pixel.alpha > 0.5 {
-                            eprint!(".");
-                        } else {
-                            eprint!(" ");
-                        }
-                    }
-                }
-                eprintln!();
-            }
-
-            eprintln!("\nSample pixels:");
-            eprintln!("(25, 25): {:?}", pixels[25 * width as usize + 25]);
-            eprintln!("(65, 65): {:?}", pixels[65 * width as usize + 65]);
-            eprintln!("(0, 0): {:?}", pixels[0]);
-            eprintln!("(50, 50): {:?}", pixels[50 * width as usize + 50]);
+        if durations.len() >= num_frames {
+            break;
         }
+
+        // let pixels = graphics_readback(graphics)?;
+        // eprintln!("Total pixels: {}", pixels.len());
+        //
+        // for y in 0..height {
+        //     for x in 0..width {
+        //         let idx = (y * width + x) as usize;
+        //         if idx < pixels.len() {
+        //             let pixel = pixels[idx];
+        //             if pixel.red > 0.5 {
+        //                 eprint!("R");
+        //             } else if pixel.blue > 0.5 {
+        //                 eprint!("B");
+        //             } else if pixel.alpha > 0.5 {
+        //                 eprint!(".");
+        //             } else {
+        //                 eprint!(" ");
+        //             }
+        //         }
+        //     }
+        //     eprintln!();
+        // }
+        //
+        // eprintln!("\nSample pixels:");
+        // eprintln!("(25, 25): {:?}", pixels[25 * width as usize + 25]);
+        // eprintln!("(65, 65): {:?}", pixels[65 * width as usize + 65]);
+        // eprintln!("(0, 0): {:?}", pixels[0]);
+        // eprintln!("(50, 50): {:?}", pixels[50 * width as usize + 50]);
     }
+
+    let total_duration: std::time::Duration = durations.iter().sum();
+    let avg_duration = total_duration / durations.len() as u32;
+    eprintln!("Average readback time over {} frames: {:.2?}", durations.len(), avg_duration);
 
     Ok(())
 }

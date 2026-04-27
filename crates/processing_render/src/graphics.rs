@@ -502,21 +502,49 @@ pub struct ReadbackData {
     pub height: u32,
 }
 
-pub fn readback_raw(
-    In((entity, texture)): In<(Entity, Texture)>,
-    graphics_query: Query<&Graphics>,
-    render_device: Res<RenderDevice>,
-    render_queue: Res<RenderQueue>,
-) -> Result<ReadbackData> {
-    let graphics = graphics_query
-        .get(entity)
-        .map_err(|_| ProcessingError::GraphicsNotFound)?;
+fn copy_readback_data(
+    data: &[u8],
+    bytes_per_row: usize,
+    padded_bytes_per_row: usize,
+    height: u32,
+    buffer: &mut [u8],
+) -> Result<()> {
+    let expected_len = bytes_per_row * height as usize;
+    if buffer.len() != expected_len {
+        return Err(ProcessingError::InvalidArgument(format!(
+            "readback buffer length mismatch: expected {expected_len} bytes, got {}",
+            buffer.len()
+        )));
+    }
 
+    if padded_bytes_per_row == bytes_per_row {
+        buffer.copy_from_slice(&data[..expected_len]);
+        return Ok(());
+    }
+
+    for (src_row, dst_row) in data
+        .chunks_exact(padded_bytes_per_row)
+        .take(height as usize)
+        .zip(buffer.chunks_exact_mut(bytes_per_row))
+    {
+        dst_row.copy_from_slice(&src_row[..bytes_per_row]);
+    }
+
+    Ok(())
+}
+
+fn readback_into_buffer(
+    graphics: &Graphics,
+    texture: &Texture,
+    render_device: &RenderDevice,
+    render_queue: &RenderQueue,
+    buffer: &mut [u8],
+) -> Result<()> {
     let mut encoder = render_device.create_command_encoder(&CommandEncoderDescriptor::default());
 
     let px_size = pixel_size(graphics.texture_format)?;
-    let padded_bytes_per_row =
-        RenderDevice::align_copy_bytes_per_row(graphics.size.width as usize * px_size);
+    let bytes_per_row = graphics.size.width as usize * px_size;
+    let padded_bytes_per_row = RenderDevice::align_copy_bytes_per_row(bytes_per_row);
 
     encoder.copy_texture_to_buffer(
         texture.as_image_copy(),
@@ -556,24 +584,53 @@ pub fn readback_raw(
 
     graphics.readback_buffer.unmap();
 
-    // strip row padding
-    let bytes_per_row = graphics.size.width as usize * px_size;
-    let unpadded = if padded_bytes_per_row != bytes_per_row {
-        data.chunks_exact(padded_bytes_per_row)
-            .take(graphics.size.height as usize)
-            .flat_map(|row| &row[..bytes_per_row])
-            .copied()
-            .collect()
-    } else {
-        data
-    };
+    copy_readback_data(
+        &data,
+        bytes_per_row,
+        padded_bytes_per_row,
+        graphics.size.height,
+        buffer,
+    )
+}
+
+pub fn readback_raw(
+    In((entity, texture)): In<(Entity, Texture)>,
+    graphics_query: Query<&Graphics>,
+    render_device: Res<RenderDevice>,
+    render_queue: Res<RenderQueue>,
+) -> Result<ReadbackData> {
+    let graphics = graphics_query
+        .get(entity)
+        .map_err(|_| ProcessingError::GraphicsNotFound)?;
+    let px_size = pixel_size(graphics.texture_format)?;
+    let mut bytes = vec![0; graphics.size.width as usize * graphics.size.height as usize * px_size];
+    readback_into_buffer(
+        graphics,
+        &texture,
+        &render_device,
+        &render_queue,
+        &mut bytes,
+    )?;
 
     Ok(ReadbackData {
-        bytes: unpadded,
+        bytes,
         format: graphics.texture_format,
         width: graphics.size.width,
         height: graphics.size.height,
     })
+}
+
+pub fn readback_fill(app: &App, entity: Entity, texture: Texture, buffer: &mut [u8]) -> Result<()> {
+    let graphics = app
+        .world()
+        .get::<Graphics>(entity)
+        .ok_or(ProcessingError::GraphicsNotFound)?;
+    let render_app = app.sub_app(RenderApp);
+    let render_world = render_app.world();
+    let render_device = render_world.resource::<RenderDevice>();
+    let render_queue = render_world.resource::<RenderQueue>();
+
+    readback_into_buffer(graphics, &texture, render_device, render_queue, buffer)
 }
 
 pub fn update_region_write(
@@ -716,6 +773,7 @@ impl RenderLayersManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use processing_core::error::ProcessingError;
 
     #[test]
     fn test_processing_projection() {
@@ -742,5 +800,23 @@ mod tests {
         manager.free(layer1);
         let layer3 = manager.allocate();
         assert_eq!(layer1_clone, layer3);
+    }
+
+    #[test]
+    fn test_copy_readback_data_strips_padding() {
+        let mut buffer = [0_u8; 8];
+        let data = [1_u8, 2, 3, 4, 9, 9, 9, 9, 5, 6, 7, 8, 8, 8, 8, 8];
+
+        copy_readback_data(&data, 4, 8, 2, &mut buffer).unwrap();
+
+        assert_eq!(buffer, [1, 2, 3, 4, 5, 6, 7, 8]);
+    }
+
+    #[test]
+    fn test_copy_readback_data_rejects_wrong_buffer_len() {
+        let mut buffer = [0_u8; 7];
+        let err = copy_readback_data(&[0_u8; 8], 4, 4, 2, &mut buffer).unwrap_err();
+
+        assert!(matches!(err, ProcessingError::InvalidArgument(_)));
     }
 }

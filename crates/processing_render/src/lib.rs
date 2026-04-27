@@ -309,6 +309,16 @@ pub fn graphics_readback_raw(graphics_entity: Entity) -> error::Result<graphics:
     })
 }
 
+/// Read back raw pixel data into a caller-provided buffer.
+pub fn graphics_readback_fill(graphics_entity: Entity, buffer: &mut [u8]) -> error::Result<()> {
+    app_mut(|app| {
+        graphics::flush(app, graphics_entity)?;
+        let vt = graphics::view_target(app, graphics_entity)?;
+        let texture = vt.main_texture().clone();
+        graphics::readback_fill(app, graphics_entity, texture, buffer)
+    })
+}
+
 /// Read back pixel data from the graphics surface as LinearRgba.
 pub fn graphics_readback(graphics_entity: Entity) -> error::Result<Vec<LinearRgba>> {
     let raw = graphics_readback_raw(graphics_entity)?;
